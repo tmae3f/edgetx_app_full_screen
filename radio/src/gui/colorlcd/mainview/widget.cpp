@@ -165,7 +165,11 @@ Widget::Widget(const WidgetFactory* factory, Window* parent, const rect_t& rect,
   setPressHandler([&]() -> uint8_t {
     // When ViewMain is in "widget select mode",
     // the widget is added to a focus group
-    if (!fullscreen && lv_obj_get_group(lvobj)) openMenu();
+    // App mode: a short tap on the widget enters full screen directly.
+    if (!fullscreen &&
+        (lv_obj_get_group(lvobj) ||
+         (fsAllowed && ViewMain::instance()->isAppMode())))
+      openMenu();
     return 0;
   });
 }

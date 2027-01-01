@@ -28,6 +28,7 @@
 #include "view_channels.h"
 #include "screen_setup.h"
 #include "widget.h"
+#include "layer.h"
 
 static void saveViewId(unsigned view)
 {
@@ -272,7 +273,13 @@ void ViewMain::onPressPGDN()
 }
 #endif
 
-void ViewMain::onClicked() { openMenu(); }
+void ViewMain::onClicked()
+{
+  // App mode: ENTER goes (back) into the app. The quick menu is still
+  // available from the EdgeTX button and the SYS key.
+  if (enterAppFullscreen()) return;
+  openMenu();
+}
 
 void ViewMain::onCancel()
 {
@@ -335,7 +342,13 @@ bool ViewMain::onLongPress()
   } else {
     enableWidgetSelect(true);
   }
-  killEvents(KEY_ENTER);
+  /*
+    Do not killEvents(KEY_ENTER) here: it swallows the key release, so LVGL
+    never sees it and lv_indev_wait_release() stays set until the *next*
+    press is released - that press was lost. Letting the release through is
+    safe: the keyboard driver turns a long-press release into a plain
+    LVGL release without dispatching it, and wait_release skips it.
+  */
   lv_indev_wait_release(lv_indev_get_act());
   return false;
 }
@@ -399,7 +412,65 @@ void ViewMain::_refreshWidgets()
     }
     if (widget_select && widgetSelectCancelTime < get_tmr10ms())
       enableWidgetSelect(false);
+    checkAppModeAutoFullscreen();
   }
+}
+
+// True while a finger is on the touch screen (e.g. mid-swipe between screens)
+static bool touchHeld()
+{
+  for (lv_indev_t* i = lv_indev_get_next(nullptr); i; i = lv_indev_get_next(i)) {
+    if (lv_indev_get_type(i) == LV_INDEV_TYPE_POINTER &&
+        i->proc.state == LV_INDEV_STATE_PRESSED)
+      return true;
+  }
+  return false;
+}
+
+// Put the current screen's app-mode widget in full screen.
+// Returns false if this screen is not in app mode or has no widget.
+bool ViewMain::enterAppFullscreen()
+{
+  unsigned view = getCurrentMainView();
+  if (!isAppMode(view) || !customScreens[view]) return false;
+  auto widget = customScreens[view]->getWidget(0);
+  if (!widget) return false;
+  if (!widget->isFullscreen()) widget->setFullscreen(true);
+  return true;
+}
+
+/*
+  Called every UI loop. Auto-enters full screen on an app-mode screen:
+  - at start-up and after a model change,
+  - after swiping or paging to an app-mode screen,
+  - after closing any menu or page opened on top of the home screen.
+  Leaving full screen (long EXIT or lvgl.exitFullScreen) disarms it, so the
+  user can reach the top bar, swipe or page away. It re-arms on the next
+  screen change or when a menu/page closes.
+*/
+void ViewMain::checkAppModeAutoFullscreen()
+{
+  // A menu, page or popup is on top: re-enter once it closes
+  if (Layer::back() != this) {
+    appAutoFsArmed = true;
+    return;
+  }
+
+  // Only act when the tile view is settled on a screen
+  coord_t pageWidth = width();
+  if (pageWidth <= 0) return;
+  coord_t scrollPos = lv_obj_get_scroll_x(tile_view);
+  if (scrollPos % pageWidth != 0 || touchHeld()) return;
+
+  unsigned view = scrollPos / pageWidth;
+  if (view != appAutoFsView) {
+    appAutoFsView = view;
+    appAutoFsArmed = true;
+  }
+
+  if (!appAutoFsArmed || widget_select || viewMainMenu) return;
+  appAutoFsArmed = false;
+  enterAppFullscreen();
 }
 
 void ViewMain::refreshWidgets()

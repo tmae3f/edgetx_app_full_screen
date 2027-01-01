@@ -95,6 +95,13 @@ class ViewMain : public NavWindow
 
   void _refreshWidgets();
 
+  // App mode direct entry: put an app-mode widget in full screen as soon as
+  // its screen is shown, so it is interactive without a long press.
+  bool appAutoFsArmed = true;
+  unsigned appAutoFsView = 0xFFFF;
+  void checkAppModeAutoFullscreen();
+  bool enterAppFullscreen();
+
 #if defined(HARDWARE_KEYS)
   void doKeyShortcut(event_t event);
   void onPressSYS() override;
