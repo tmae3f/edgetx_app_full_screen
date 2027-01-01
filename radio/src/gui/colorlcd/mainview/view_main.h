@@ -24,8 +24,8 @@
 #include "topbar.h"
 #include "window.h"
 
+class QuickMenu;
 class TopBar;
-class HeaderIcon;
 
 class ViewMain : public NavWindow
 {
@@ -33,6 +33,8 @@ class ViewMain : public NavWindow
   explicit ViewMain();
 
  public:
+  ~ViewMain() override;
+
   static ViewMain* instance();
 
 #if defined(DEBUG_WINDOWS)
@@ -43,6 +45,10 @@ class ViewMain : public NavWindow
 
   void updateTopbarVisibility();
   void enableWidgetSelect(bool enable);
+
+  // Get the available space in the middle of the screen
+  // (without topbar)
+  rect_t getMainZone(rect_t zone, bool hasTopbar) const;
 
   unsigned getMainViewsCount() const;
   unsigned getCurrentMainView() const;
@@ -55,6 +61,7 @@ class ViewMain : public NavWindow
 
   void onClicked() override;
   void onCancel() override;
+  void openMenu();
   bool onLongPress() override;
 
   void show(bool visible = true) override;
@@ -70,24 +77,36 @@ class ViewMain : public NavWindow
 
   static void refreshWidgets();
 
-  // Set topbar visibility [0.0 -> 1.0]
-  void setTopbarVisible(float visible);
-  void setEdgeTxButtonVisible(float visible);
-
  protected:
   static ViewMain* _instance;
 
   bool isVisible = true;
   lv_obj_t* tile_view = nullptr;
   TopBar* topbar = nullptr;
-  HeaderIcon* headerIcon = nullptr;
   bool widget_select = false;
   tmr10ms_t widgetSelectCancelTime = 0;
+  QuickMenu* viewMainMenu = nullptr;
+
+  void deleteLater(bool detach = true, bool trash = true) override;
+
+  // Set topbar visibility [0.0 -> 1.0]
+  void setTopbarVisible(float visible);
+  void setEdgeTxButtonVisible(float visible);
 
   void _refreshWidgets();
 
+  // App mode direct entry: a short tap or ENTER puts the app-mode widget
+  // in full screen, no long press needed.
+  bool enterAppFullscreen();
+
 #if defined(HARDWARE_KEYS)
-  void doKeyShortcut(event_t event) override;
+  void doKeyShortcut(event_t event);
+  void onPressSYS() override;
+  void onLongPressSYS() override;
+  void onPressMDL() override;
+  void onLongPressMDL() override;
+  void onPressTELE() override;
+  void onLongPressTELE() override;
   void onPressPGUP() override;
   void onPressPGDN() override;
 #endif

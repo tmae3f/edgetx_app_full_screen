@@ -23,7 +23,6 @@
 
 #include "edgetx.h"
 #include "etx_lv_theme.h"
-#include "menu.h"
 #include "view_main.h"
 #include "widget_settings.h"
 
@@ -158,50 +157,40 @@ Widget::Widget(const WidgetFactory* factory, Window* parent, const rect_t& rect,
     factory(factory),
     screenNum(screenNum), zoneNum(zoneNum)
 {
-  setWindowFlag(NO_FOCUS | NO_SCROLL);
+  lv_obj_clear_flag(lvobj, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_clear_flag(lvobj, LV_OBJ_FLAG_CLICK_FOCUSABLE);
 
-  widgetGroup = lv_group_create();
-
-  onClosing([=]() {
-    if (widgetGroup)
-      lv_group_del(widgetGroup);
-  });
+  if (parent->isTopBar()) fsAllowed = false;
 
   setPressHandler([&]() -> uint8_t {
     // When ViewMain is in "widget select mode",
     // the widget is added to a focus group
-    if (!fullscreen && lv_obj_get_group(lvobj)) openMenu();
+    // App mode: a short tap on the widget enters full screen directly.
+    if (!fullscreen &&
+        (lv_obj_get_group(lvobj) ||
+         (fsAllowed && ViewMain::instance()->isAppMode())))
+      openMenu();
     return 0;
-  });
-
-  setFocusHandler([=](bool hasFocus) {
-    if (focusBorder) {
-      if (hasFocus) {
-        lv_obj_clear_flag(focusBorder, LV_OBJ_FLAG_HIDDEN);
-        ViewMain::instance()->refreshWidgetSelectTimer();
-      } else {
-        lv_obj_add_flag(focusBorder, LV_OBJ_FLAG_HIDDEN);
-      }
-    }
   });
 }
 
 void Widget::openMenu()
 {
-  ViewMain::instance()->enableWidgetSelect(false);
-  if (parent->isTopBar()) {
-    if (hasOptions()) {
-      new WidgetSettings(this);
-    }
-  } else {
-    if (ViewMain::instance()->isAppMode()) {
-      setFullscreen(true);
-    } else {
-      Menu* menu = new Menu();
-      menu->setTitle(getFactory()->getDisplayName());
+  if (fsAllowed && ViewMain::instance()->isAppMode())
+  {
+    setFullscreen(true);
+    return;
+  }
+
+  if (hasOptions() || fsAllowed) {
+    Menu* menu = new Menu();
+    menu->setTitle(getFactory()->getDisplayName());
+    if (fsAllowed) {
       menu->addLine(STR_WIDGET_FULLSCREEN, [&]() { setFullscreen(true); });
-      if (hasOptions())
-        menu->addLine(STR_WIDGET_SETTINGS, [=]() { new WidgetSettings(this); });
+    }
+    if (hasOptions()) {
+      menu->addLine(STR_WIDGET_SETTINGS,
+                    [=]() { new WidgetSettings(this); });
     }
   }
 }
@@ -228,15 +217,12 @@ void Widget::setFullscreen(bool enable)
 
   // Show or hide ViewMain widgets and decorations
   ViewMain::instance()->show(!enable);
-  Messaging::send(Messaging::DECORATION_UPDATE);
 
   // Leave Fullscreen Mode
   if (!enable) {
     clearWindowFlag(OPAQUE);
 
     lv_group_remove_obj(lvobj);
-
-    ViewMain::instance()->resetGroup();
 
     // re-enable scroll chaining (sliding main view)
     lv_obj_add_flag(lvobj, LV_OBJ_FLAG_SCROLL_CHAIN_HOR);
@@ -255,9 +241,8 @@ void Widget::setFullscreen(bool enable)
     updateZoneRect(parent->getRect(), false);
     setRect(parent->getRect());
 
-    assignLvGroup(widgetGroup, true);
+    bringToTop();
 
-    // Ensure events are sent to the widget, not bubbled up to parent
     if (!lv_obj_get_group(lvobj))
       lv_group_add_obj(lv_group_get_default(), lvobj);
 
@@ -279,10 +264,10 @@ void Widget::setFullscreen(bool enable)
 bool Widget::onLongPress()
 {
   if (!fullscreen) {
-    lv_indev_wait_release(lv_indev_get_act());
     openMenu();
+    return false;
   }
-  return false;
+  return true;
 }
 
 const WidgetOption* Widget::getOptionDefinitions() const
@@ -294,28 +279,45 @@ void Widget::enableFocus(bool enable)
 {
   if (enable) {
     if (!focusBorder) {
-      focusBorder = lv_obj_create(lvobj);
-      lv_obj_set_size(focusBorder, width(), height());
-      etx_obj_add_style(focusBorder, styles->border, LV_PART_MAIN);
-      etx_obj_add_style(focusBorder, styles->border_color[COLOR_THEME_FOCUS_INDEX], LV_PART_MAIN);
+      lv_style_init(&borderStyle);
+      lv_style_set_line_width(&borderStyle, PAD_BORDER);
+      lv_style_set_line_opa(&borderStyle, LV_OPA_COVER);
+      lv_style_set_line_color(&borderStyle, makeLvColor(COLOR_THEME_FOCUS));
 
-      if (!hasFocus())
+      borderPts[0] = {1, 1};
+      borderPts[1] = {(lv_coord_t)(width() - 1), 1};
+      borderPts[2] = {(lv_coord_t)(width() - 1), (lv_coord_t)(height() - 1)};
+      borderPts[3] = {1, (lv_coord_t)(height() - 1)};
+      borderPts[4] = {1, 1};
+
+      focusBorder = lv_line_create(lvobj);
+      lv_obj_add_style(focusBorder, &borderStyle, LV_PART_MAIN);
+      lv_line_set_points(focusBorder, borderPts, 5);
+
+      if (!hasFocus()) {
         lv_obj_add_flag(focusBorder, LV_OBJ_FLAG_HIDDEN);
+      }
+
+      setFocusHandler([=](bool hasFocus) {
+        if (hasFocus) {
+          bringToTop();
+          lv_obj_clear_flag(focusBorder, LV_OBJ_FLAG_HIDDEN);
+        } else {
+          lv_obj_add_flag(focusBorder, LV_OBJ_FLAG_HIDDEN);
+        }
+        ViewMain::instance()->refreshWidgetSelectTimer();
+      });
 
       lv_group_add_obj(lv_group_get_default(), lvobj);
     }
   } else {
     if (focusBorder) {
-      lv_group_remove_obj(lvobj);
       lv_obj_del(focusBorder);
-      focusBorder = nullptr;
+      setFocusHandler(nullptr);
+      lv_group_remove_obj(lvobj);
     }
+    focusBorder = nullptr;
   }
-}
-
-bool Widget::isAppMode() const
-{
-  return ((WidgetsContainer*)parent)->isAppMode();
 }
 
 WidgetPersistentData* Widget::getPersistentData() { return g_model.getWidgetData(screenNum, zoneNum); }
@@ -382,7 +384,6 @@ Widget* WidgetFactory::create(Window* parent, const rect_t& rect,
     parseOptionDefaults();
   }
   if (options) {
-    checkOptions(screenNum, zoneNum);
     int i = 0;
     for (const WidgetOption* option = options; option->name; option++, i++) {
       TRACE("WidgetFactory::create() setting option '%s'", option->name);

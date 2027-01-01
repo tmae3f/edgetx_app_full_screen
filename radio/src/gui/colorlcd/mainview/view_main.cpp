@@ -21,15 +21,12 @@
 
 #include "view_main.h"
 
-#include "edgetx.h"
-#include "mainwindow.h"
 #include "model_select.h"
-#include "quick_menu.h"
-#include "radio_tools.h"
-#include "screen_setup.h"
-#include "theme_manager.h"
+#include "edgetx.h"
 #include "topbar.h"
+#include "quick_menu.h"
 #include "view_channels.h"
+#include "screen_setup.h"
 #include "widget.h"
 
 static void saveViewId(unsigned view)
@@ -81,8 +78,7 @@ ViewMain* ViewMain::_instance = nullptr;
 
 ViewMain* ViewMain::instance()
 {
-  if (!_instance)
-    _instance = new ViewMain();
+  if (!_instance) _instance = new ViewMain();
   return _instance;
 }
 
@@ -105,11 +101,14 @@ ViewMain::ViewMain() :
 
   // create last to be on top
   topbar = new TopBar(this);
-  headerIcon = new HeaderIcon(this, ICON_EDGETX, [=]() { QuickMenu::openQuickMenu(); });
+}
 
-  onClosing([=]() {
-    _instance = nullptr;
-  });
+ViewMain::~ViewMain() { _instance = nullptr; }
+
+void ViewMain::deleteLater(bool detach, bool trash)
+{
+  NavWindow::deleteLater(detach, trash);
+  QuickMenu::shutdownQuickMenu();
 }
 
 void ViewMain::addMainView(WidgetsContainer* view, uint32_t viewId)
@@ -126,33 +125,27 @@ void ViewMain::addMainView(WidgetsContainer* view, uint32_t viewId)
   lv_obj_add_event_cb(tile, tile_view_deleted_cb, LV_EVENT_CHILD_DELETED,
                       user_data);
 
-  view->show();
+  view->show();  
 }
 
-void ViewMain::setTopbarVisible(float visible)
-{
-  topbar->setVisible(visible);
-}
-
-void ViewMain::setEdgeTxButtonVisible(float visible)
-{
-  headerIcon->show(isVisible);
-
-  if (isVisible)
-  {
-    coord_t y = 0;
-    if (visible == 0.0f) {
-      y = -EdgeTxStyles::MENU_HEADER_HEIGHT;
-    } else if (visible > 0.0f && visible < 1.0f){
-      y = -(float)EdgeTxStyles::MENU_HEADER_HEIGHT * (1.0f - visible);
-    }
-    if (y != headerIcon->top()) headerIcon->setTop(y);
-  }
-}
+void ViewMain::setTopbarVisible(float visible) { topbar->setVisible(visible); }
+void ViewMain::setEdgeTxButtonVisible(float visible) { topbar->setEdgeTxButtonVisible(visible); }
 
 unsigned ViewMain::getMainViewsCount() const
 {
   return lv_obj_get_child_cnt(tile_view);
+}
+
+rect_t ViewMain::getMainZone(rect_t zone, bool hasTopbar) const
+{
+  if (isVisible) {
+    auto visibleHeight = topbar->getVisibleHeight(hasTopbar ? 1.0 : 0.0);
+    zone.y += visibleHeight;
+    zone.h -= visibleHeight;
+    return zone;
+  } else {
+    return {0, 0, LCD_W, LCD_H};
+  }
 }
 
 unsigned ViewMain::getCurrentMainView() const
@@ -165,14 +158,7 @@ void ViewMain::setCurrentMainView(unsigned viewId)
   lv_obj_set_tile_id(tile_view, viewId, 0, LV_ANIM_OFF);
 }
 
-void setRequestedMainView(uint8_t view)
-{
-  auto viewMain = ViewMain::instance();
-  if (view < viewMain->getMainViewsCount()) {
-    viewMain->setCurrentMainView(view);
-    saveViewId(view);
-  }
-}
+void setRequestedMainView(uint8_t view) { g_model.view = view; }
 
 void ViewMain::nextMainView()
 {
@@ -208,8 +194,8 @@ void ViewMain::updateTopbarVisibility()
   int leftScroll = scrollPos % width();
   if (leftScroll == 0) {
     int view = scrollPos / pageWidth;
-    setTopbarVisible(isVisible && hasTopbar(view) ? 1.0f : 0.0f);
-    showTopBarEdgeTxButton();
+    setTopbarVisible(hasTopbar(view));
+    setEdgeTxButtonVisible(hasTopbar(view) || isAppMode(view));
   } else {
     int leftIdx = scrollPos / pageWidth;
     bool leftTopbar = hasTopbar(leftIdx);
@@ -218,15 +204,15 @@ void ViewMain::updateTopbarVisibility()
     float ratio;
 
     if (leftTopbar && rightTopbar) {
-      ratio = 1.0f;
+      ratio = 1.0;
     } else if (leftTopbar) {
       // scrolling from a screen with Topbar
-      ratio = 1.0f - (float)leftScroll / (float)pageWidth;
+      ratio = 1.0 - (float)leftScroll / (float)pageWidth;
     } else if (rightTopbar) {
       // scrolling to a screen with Topbar
       ratio = (float)leftScroll / (float)pageWidth;
     } else {
-      ratio = 0.0f;
+      ratio = 0.0;
     }
 
     setTopbarVisible(ratio);
@@ -237,15 +223,15 @@ void ViewMain::updateTopbarVisibility()
     ratio = (float)leftScroll / (float)pageWidth;
 
     if (leftTopbar && rightTopbar) {
-      ratio = 1.0f;
+      ratio = 1.0;
     } else if (leftTopbar) {
       // scrolling from a screen with Topbar
-      ratio = 1.0f - (float)leftScroll / (float)pageWidth;
+      ratio = 1.0 - (float)leftScroll / (float)pageWidth;
     } else if (rightTopbar) {
       // scrolling to a screen with Topbar
       ratio = (float)leftScroll / (float)pageWidth;
     } else {
-      ratio = 0.0f;
+      ratio = 0.0;
     }
 
     setEdgeTxButtonVisible(ratio);
@@ -256,29 +242,43 @@ void ViewMain::updateTopbarVisibility()
 void ViewMain::doKeyShortcut(event_t event)
 {
   QMPage pg = g_eeGeneral.getKeyShortcut(event);
-  if (pg == QM_APP) {
-    runLuaTool(g_eeGeneral.getKeyToolName(event));
-  } else if (pg == QM_OPEN_QUICK_MENU) {
-    QuickMenu::openQuickMenu();
+  if (pg == QM_OPEN_QUICK_MENU) {
+    if (!viewMainMenu) openMenu();
   } else {
+    if (viewMainMenu)
+      viewMainMenu->closeMenu();
     QuickMenu::openPage(pg);
   }
 }
+void ViewMain::onPressSYS() { doKeyShortcut(EVT_KEY_BREAK(KEY_SYS)); }
+void ViewMain::onLongPressSYS() { doKeyShortcut(EVT_KEY_LONG(KEY_SYS)); }
+void ViewMain::onPressMDL() { doKeyShortcut(EVT_KEY_BREAK(KEY_MODEL)); }
+void ViewMain::onLongPressMDL() { doKeyShortcut(EVT_KEY_LONG(KEY_MODEL)); }
+void ViewMain::onPressTELE() { doKeyShortcut(EVT_KEY_BREAK(KEY_TELE)); }
+void ViewMain::onLongPressTELE() { doKeyShortcut(EVT_KEY_LONG(KEY_TELE)); }
 void ViewMain::onPressPGUP()
 {
   if (!widget_select) {
+    if (viewMainMenu) viewMainMenu->closeMenu();
     previousMainView();
   }
 }
 void ViewMain::onPressPGDN()
 {
   if (!widget_select) {
+    if (viewMainMenu) viewMainMenu->closeMenu();
     nextMainView();
   }
 }
 #endif
 
-void ViewMain::onClicked() { QuickMenu::openQuickMenu(); }
+void ViewMain::onClicked()
+{
+  // App mode: ENTER enters the app (full screen) directly. The quick menu
+  // is still available from the EdgeTX button and the SYS key.
+  if (enterAppFullscreen()) return;
+  openMenu();
+}
 
 void ViewMain::onCancel()
 {
@@ -327,10 +327,13 @@ void ViewMain::enableWidgetSelect(bool enable)
   }
 }
 
+void ViewMain::openMenu()
+{
+  viewMainMenu = QuickMenu::openQuickMenu([=]() { viewMainMenu = nullptr; });
+}
+
 bool ViewMain::onLongPress()
 {
-  killAllEvents();
-  lv_indev_reset(nullptr, nullptr);
   if (isAppMode()) {
     int view = getCurrentMainView();
     if (customScreens[view]->getWidget(0))
@@ -338,6 +341,14 @@ bool ViewMain::onLongPress()
   } else {
     enableWidgetSelect(true);
   }
+  /*
+    Do not killEvents(KEY_ENTER) here: it swallows the key release, so LVGL
+    never sees it and lv_indev_wait_release() stays set until the *next*
+    press is released - that press was lost. Letting the release through is
+    safe: the keyboard driver turns a long-press release into a plain
+    LVGL release without dispatching it, and wait_release skips it.
+  */
+  lv_indev_wait_release(lv_indev_get_act());
   return false;
 }
 
@@ -346,8 +357,8 @@ void ViewMain::show(bool visible)
   if (deleted()) return;
   isVisible = visible;
   int view = getCurrentMainView();
-  setTopbarVisible(isVisible && hasTopbar(view) ? 1.0f : 0.0f);
-  showTopBarEdgeTxButton();
+  setTopbarVisible(visible && hasTopbar(view));
+  setEdgeTxButtonVisible(visible && (hasTopbar(view) || isAppMode()));
   for (int i = 0; i < MAX_CUSTOM_SCREENS; i += 1) {
     if (customScreens[i]) {
       customScreens[i]->show(visible);
@@ -382,17 +393,17 @@ bool ViewMain::hasTopbar(unsigned view)
 
 void ViewMain::showTopBarEdgeTxButton()
 {
-  setEdgeTxButtonVisible(isVisible && (hasTopbar() || isAppMode()) ? 1.0f : 0.0f);
+  topbar->setEdgeTxButtonVisible(hasTopbar() || isAppMode());
 }
 
 void ViewMain::hideTopBarEdgeTxButton()
 {
-  setEdgeTxButtonVisible(0.0f);
+  topbar->setEdgeTxButtonVisible(0.0);
 }
 
 void ViewMain::_refreshWidgets()
 {
-  if (!deleted()) {
+  if (!_deleted) {
     topbar->refreshWidgets(isVisible && hasTopbar());
     for (int i = 0; i < MAX_CUSTOM_SCREENS; i += 1) {
       if (customScreens[i])
@@ -401,6 +412,18 @@ void ViewMain::_refreshWidgets()
     if (widget_select && widgetSelectCancelTime < get_tmr10ms())
       enableWidgetSelect(false);
   }
+}
+
+// Put the current screen's app-mode widget in full screen.
+// Returns false if this screen is not in app mode or has no widget.
+bool ViewMain::enterAppFullscreen()
+{
+  unsigned view = getCurrentMainView();
+  if (!isAppMode(view) || !customScreens[view]) return false;
+  auto widget = customScreens[view]->getWidget(0);
+  if (!widget) return false;
+  if (!widget->isFullscreen()) widget->setFullscreen(true);
+  return true;
 }
 
 void ViewMain::refreshWidgets()
